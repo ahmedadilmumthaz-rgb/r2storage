@@ -224,7 +224,9 @@ The shipped config also includes production streaming + hardening settings:
 
 1. Open the control panel at `https://panel.<domain>`, log in with the instance's `ADMIN_SECRET`.
 2. **Buckets → create/edit a bucket → Public = on.**
-3. **Custom Domains → Add Custom Domain** → enter the domain, pick the bucket.
+3. **Custom Domains → Add Custom Domain** → enter a **subdomain of your `BASE_DOMAIN`** (e.g. `cdn.<domain>` or `media.<domain>`), pick the bucket, and point its DNS record to your VPS IP.
+
+> **Important:** Use a subdomain of your instance's `BASE_DOMAIN`. Do **not** add a completely different root domain unless you also add a dedicated nginx `server` block and SSL certificate for it on the VPS — otherwise nginx will route requests for that domain to another site or `default_server`.
 
 Once mapped, objects are publicly streamable at:
 
@@ -233,7 +235,7 @@ https://cdn.<domain>/<key>
 https://<bucket>.<domain>/<key>
 ```
 
-Missing objects / private buckets return `404` / `403` (not the dashboard). Adding a *new* CDN subdomain later = add one `server_name` to the nginx site (or it's already covered by the wildcard) + a DNS record + a domain mapping; then `nginx -t && systemctl reload nginx`.
+Missing objects / private buckets return `404` / `403` (not the dashboard). Adding a *new* CDN subdomain under `BASE_DOMAIN` works automatically via the nginx wildcard (`*.<BASE_DOMAIN>`); for an unrelated domain, add a dedicated `server` block + SSL cert and run `nginx -t && systemctl reload nginx`.
 
 ---
 
@@ -260,7 +262,7 @@ Applied automatically by the backend (no configuration needed). The backend runs
 - **Rate limiting** — per IP: `300` req/min baseline, `30` req/min on `/api/admin/*` (blocks secret brute-force; failed logins count toward the limit and return `429`), `600` req/min on `/s3/*` — all configurable via `RATE_LIMIT_*`. Behind nginx the client IP is taken from `CF-Connecting-IP` (via the `trustProxy` + rebuilt `X-Forwarded-For` in § 7), so each visitor behind Cloudflare gets their own budget. `/api/admin/login` itself gets a tighter `10` req/min cap.
 - **Slowloris / body hardening** — socket lifetimes are bounded server-side (`SERVER_CONNECTION_TIMEOUT_MS` 30s idle, `SERVER_HEADERS_TIMEOUT_MS` 30s, `SERVER_REQUEST_TIMEOUT_MS` 10 min, max 1000 requests/socket) so a trickling client can't hold connections hostage; raise `SERVER_REQUEST_TIMEOUT_MS` for very slow large uploads. S3 bodies are streamed to disk (never buffered), multipart parts count toward the storage quota at `UploadPart` time (no unbounded part disk-fill), and the `CompleteMultipartUpload` part-list body is capped at 1MB. Request XML is parsed with regex + escaped string templates only — no XML parser is used, so there is no XXE surface.
 - **Login lockout** — on top of rate limiting, failed logins trip an escalating lockout: per-IP block (`LOGIN_IP_COOLDOWN_SEC`, default 30 min) after `LOGIN_FAIL_THRESHOLD` (default 5) consecutive failures from one address, plus a global cooldown that doubles per re-trigger (cap 1h) once `LOGIN_GLOBAL_THRESHOLD` (default 15) failures accumulate across all IPs. Locked logins get `429` + `Retry-After`. Failures are also written to a `FailedLogin` audit table (surfaced as `failedLogins24h` in `/api/admin/overview`) and swept per `LOG_RETENTION_DAYS`. Wrong `X-Admin-Secret` header calls count per-IP only, so a misconfigured monitoring script can't trip the global tier.
-- **TOTP 2FA** — optional `ADMIN_TOTP_SECRET` (base32 RFC 6238 secret, exactly what Google Authenticator / 1Password / Aegis provision): when set, the dashboard login requires a valid 6-digit authenticator code *on top of* `ADMIN_SECRET`. A missing or wrong code fails identically to a wrong secret — same lockout counting, same fixed-response delay, same `FailedLogin` row — so attackers can't tell which factor they missed. Machine access via the `x-admin-secret` header is exempt (it already carries a long random secret). Implemented with Node's built-in crypto (`auth/totp.ts`), verified against the RFC 6238 test vectors.
+- **TOTP 2FA** — RFC 6238 6-digit authenticator codes (Google Authenticator / 1Password / Aegis). Can be enabled directly in the dashboard under **Settings → Two-Factor Authentication** (generates a QR code + manual base32 key, verified before activation, persisted in SQLite `Setting`), or enforced via `ADMIN_TOTP_SECRET` in `/etc/<INSTANCE>/env` as an immutable server-level override. When active, dashboard login requires a valid 6-digit code *on top of* `ADMIN_SECRET`; a missing or wrong code fails identically to a wrong secret (same lockout counting, fixed-response delay, and `FailedLogin` row) so attackers can't tell which factor they missed. Machine access via the `x-admin-secret` header is exempt. Implemented with Node's built-in crypto (`auth/totp.ts`).
 - **Admin audit trail** — every privileged admin action (bucket/key/domain/quota changes) is recorded in an `AuditLog` table with the auth source (`session` = dashboard cookie, `header` = x-admin-secret script), IP, and user agent, alongside `login.success`/`logout` events. It's viewable in the dashboard and queryable at `GET /api/admin/audit`, and is pruned alongside the other logs per `LOG_RETENTION_DAYS`. This complements request logging: the S3 request log shows *what* traffic happened, the audit trail shows *who changed the control plane*.
 - **Encryption at rest** — optional `STORAGE_ENCRYPTION_KEY` (64 hex chars, `openssl rand -hex 32`): when set, every new blob is **AES-256-GCM** encrypted on disk with a per-object random IV (`r2enc1` magic + IV header), and multipart parts are encrypted too (decrypted + re-encrypted during assembly). Reads detect the magic and fall back to plaintext, so blobs written before you enabled a key stay readable. Keep the key backed up — without it encrypted blobs cannot be decrypted. ETags remain the MD5 of the *plaintext* so S3 clients still see familiar hashes; a truncated or tampered blob fails GCM authentication rather than returning partial data. Blobs are streamed through the cipher, never buffered in memory.
 - **SQLite tuning** — WAL journal mode, `synchronous=NORMAL`, `busy_timeout=5000` applied at boot so concurrent multipart-part and admin writes don't hit `SQLITE_BUSY`.
@@ -302,16 +304,18 @@ sudo bash deploy/backup-cron.sh /var/lib/<INSTANCE> <INSTANCE>   # or: ./deploy.
 
 ## 11. Upgrading
 
+Before upgrading, back up `/var/lib/<INSTANCE>` (see § 10).
+
 ```bash
 cd /opt/<INSTANCE>
-git pull
-cd backend && npm install && npm run build
-cd ../frontend && npm install && npm run build
-mkdir -p ../backend/dist/public && cp -R dist/. ../backend/dist/public/
-systemctl restart <INSTANCE>
+sudo -u <INSTANCE> git pull
+cd backend && sudo -u <INSTANCE> npm install && sudo -u <INSTANCE> npm run build
+cd ../frontend && sudo -u <INSTANCE> npm install && sudo -u <INSTANCE> npm run build
+sudo -u <INSTANCE> mkdir -p ../backend/dist/public && sudo -u <INSTANCE> cp -R dist/. ../backend/dist/public/
+sudo systemctl restart <INSTANCE>
 ```
 
-Or simply re-run `./deploy.sh` with the same `INSTANCE` (upgrades in place, keeps secrets/data). The SQLite schema is applied automatically on service start (`ExecStartPre: npx prisma db push`). No code changes needed in nginx. Back up `/var/lib/<INSTANCE>` first.
+Or simply re-run `./deploy.sh` with the same `INSTANCE` (upgrades in place, keeps secrets/data). The SQLite schema is applied automatically on service start (`ExecStartPre: npx prisma db push`). No code changes needed in nginx. See `deploy/git sync.md` for full update and fresh-clone migration steps.
 
 ---
 
@@ -343,6 +347,7 @@ Or simply re-run `./deploy.sh` with the same `INSTANCE` (upgrades in place, keep
 | `nginx -t` fails with "upstream ... is already defined" | Two instance configs used the same `__PORT__` (the upstream is keyed by port). Give each instance a distinct `PORT`. |
 | `nginx -t` warns `"listen ... http2" directive is deprecated` | Harmless on nginx ≥1.25 — the shipped config's `listen ... ssl http2` syntax is for older distros (Ubuntu 22.04's 1.18) and still works. |
 | Dashboard reachable but `https://cdn.…/<key>` returns the dashboard HTML | Domain not mapped in the control panel, or the bucket is private. Map it and set the bucket Public. |
+| Custom domain routes to another app on the VPS | The domain is not a subdomain of `BASE_DOMAIN` (or another nginx site has a matching `server_name` / `default_server`). Use a subdomain of `BASE_DOMAIN`, or add a dedicated nginx `server` block + SSL cert for that domain. |
 | `InvalidAccessKeyId` / `SignatureDoesNotMatch` | Wrong endpoint path (must end in `/s3`), wrong region (use `us-east-1`), or wrong secret. See `API.md` § 1–3. |
 | Large uploads fail with 413 | nginx `client_max_body_size` — the shipped config sets `0` (unlimited); if you trimmed it, restore it. |
 | "Host header must be signed" | Custom client signs an `Authorization` header without `host` in `SignedHeaders`. AWS SDKs/CLI do this correctly. |

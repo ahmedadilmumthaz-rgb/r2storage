@@ -8,6 +8,14 @@ import { SESSION_COOKIE, renewSession } from '../auth/session';
 import { getStorageQuota, setStorageQuota, usedStorageBytes, wouldExceedQuota } from '../quota';
 import { isLockedOut, recordFailure } from '../auth/lockout';
 import { auditLog } from '../auth/audit';
+import { buildOtpAuthUri, generateTotpSecret, verifyTotp } from '../auth/totp';
+import {
+  activateTotpSecret,
+  clearDbTotpSecret,
+  getEffectiveTotpConfig,
+  getPendingTotpSecret,
+  savePendingTotpSecret,
+} from '../auth/totpSettings';
 import mime from 'mime-types';
 import crypto from 'crypto';
 
@@ -449,5 +457,71 @@ export async function adminRoutes(fastify: FastifyInstance) {
       orderBy: { createdAt: 'desc' },
     });
     return entries;
+  });
+
+  // 9. Two-factor authentication (TOTP) setup & status for the dashboard.
+  fastify.get('/api/admin/2fa', async () => {
+    const { source } = await getEffectiveTotpConfig();
+    return { enabled: source !== 'none', source };
+  });
+
+  fastify.post('/api/admin/2fa/setup', async (_req, reply) => {
+    const { source } = await getEffectiveTotpConfig();
+    if (source === 'env') {
+      return reply.status(409).send({ error: '2FA is managed by the ADMIN_TOTP_SECRET environment variable.' });
+    }
+    if (source === 'db') {
+      return reply.status(409).send({ error: '2FA is already enabled. Disable it first before reconfiguring.' });
+    }
+
+    const secret = generateTotpSecret();
+    await savePendingTotpSecret(secret);
+    const issuer = CONFIG.BASE_DOMAIN && CONFIG.BASE_DOMAIN !== 'localhost'
+      ? `CloudStorage R2 (${CONFIG.BASE_DOMAIN})`
+      : 'CloudStorage R2';
+    return {
+      secret,
+      otpauthUri: buildOtpAuthUri(secret, 'admin', issuer),
+    };
+  });
+
+  fastify.post('/api/admin/2fa/enable', async (req, reply) => {
+    const { code } = (req.body || {}) as { code?: unknown };
+    const { source } = await getEffectiveTotpConfig();
+    if (source !== 'none') {
+      return reply.status(409).send({ error: '2FA is already enabled.' });
+    }
+
+    const pendingSecret = await getPendingTotpSecret();
+    if (!pendingSecret) {
+      return reply.status(400).send({ error: 'No pending 2FA setup found. Start setup first.' });
+    }
+
+    if (!verifyTotp(pendingSecret, code)) {
+      return reply.status(400).send({ error: 'Invalid verification code. Check your authenticator app and try again.' });
+    }
+
+    await activateTotpSecret(pendingSecret);
+    auditLog(req, '2fa.enable');
+    return { enabled: true, source: 'db' };
+  });
+
+  fastify.post('/api/admin/2fa/disable', async (req, reply) => {
+    const { code } = (req.body || {}) as { code?: unknown };
+    const { secret, source } = await getEffectiveTotpConfig();
+    if (source === 'env') {
+      return reply.status(409).send({ error: '2FA is managed by the ADMIN_TOTP_SECRET environment variable and cannot be disabled from the dashboard.' });
+    }
+    if (source === 'none') {
+      return reply.status(400).send({ error: '2FA is not enabled.' });
+    }
+
+    if (!verifyTotp(secret, code)) {
+      return reply.status(400).send({ error: 'Invalid authenticator code.' });
+    }
+
+    await clearDbTotpSecret();
+    auditLog(req, '2fa.disable');
+    return { enabled: false, source: 'none' };
   });
 }

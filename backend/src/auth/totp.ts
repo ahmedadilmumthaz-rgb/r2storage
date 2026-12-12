@@ -10,6 +10,33 @@ import crypto from 'crypto';
 
 const B32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
+/** Generate a random RFC 4648 base32 secret (default 20 bytes = 160 bits). */
+export function generateTotpSecret(bytes = 20): string {
+  const buf = crypto.randomBytes(bytes);
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of buf) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32_ALPHABET[(value >>> (bits - 5)) & 0x1f];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    out += B32_ALPHABET[(value << (5 - bits)) & 0x1f];
+  }
+  return out;
+}
+
+/** Build an otpauth:// URI for authenticator apps (Google Authenticator, 1Password, Aegis). */
+export function buildOtpAuthUri(secret: string, label = 'admin', issuer = 'CloudStorage R2'): string {
+  const encIssuer = encodeURIComponent(issuer);
+  const encLabel = encodeURIComponent(label);
+  return `otpauth://totp/${encIssuer}:${encLabel}?secret=${encodeURIComponent(secret)}&issuer=${encIssuer}&algorithm=SHA1&digits=6&period=30`;
+}
+
 /** RFC 4648 base32 decode (tolerates lowercase, spaces, hyphens, padding). */
 export function base32Decode(input: string): Buffer {
   const s = String(input).toUpperCase().replace(/[=\s-]/g, '');

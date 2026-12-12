@@ -5,6 +5,7 @@ import { SESSION_COOKIE, createSession, destroySession, getSession, sessionCooki
 import { isLockedOut, recordFailure, resetLockout } from '../auth/lockout';
 import { auditLog } from '../auth/audit';
 import { verifyTotp } from '../auth/totp';
+import { getEffectiveTotpConfig } from '../auth/totpSettings';
 import { db } from '../db';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -43,11 +44,13 @@ export async function authRoutes(fastify: FastifyInstance) {
       return reply.status(401).send({ error: 'Unauthorized. Invalid admin secret.' });
     }
 
-    // When ADMIN_TOTP_SECRET is configured, the secret alone is not enough: the
-    // dashboard must also present a valid 6-digit authenticator code. A missing
-    // or wrong code fails identically to a wrong secret (same lockout, delay,
-    // and FailedLogin row) so an attacker can't tell which factor they missed.
-    if (CONFIG.ADMIN_TOTP_SECRET && !verifyTotp(CONFIG.ADMIN_TOTP_SECRET, totp)) {
+    // When 2FA is configured (via ADMIN_TOTP_SECRET env or dashboard setting),
+    // the secret alone is not enough: the dashboard must also present a valid
+    // 6-digit authenticator code. A missing or wrong code fails identically to
+    // a wrong secret (same lockout, delay, and FailedLogin row) so an attacker
+    // can't tell which factor they missed.
+    const { secret: totpSecret } = await getEffectiveTotpConfig();
+    if (totpSecret && !verifyTotp(totpSecret, totp)) {
       db.failedLogin.create({
         data: { ip: req.ip || 'unknown', userAgent: (req.headers['user-agent'] as string) || null },
       }).catch(() => {});

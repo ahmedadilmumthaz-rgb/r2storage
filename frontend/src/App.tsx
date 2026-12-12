@@ -3,12 +3,13 @@ import { OverviewTab } from './components/OverviewTab';
 import { BucketsTab } from './components/BucketsTab';
 import { AccessKeysTab } from './components/AccessKeysTab';
 import { CustomDomainsTab } from './components/CustomDomainsTab';
+import { SettingsTab } from './components/SettingsTab';
 import { Login } from './components/Login';
 import { getSession, logout, onUnauthorized } from './api';
-import { LayoutDashboard, FolderArchive, Key, Globe, Shield, Cloud, LogOut } from 'lucide-react';
+import { LayoutDashboard, FolderArchive, Key, Globe, Settings, Cloud, LogOut } from 'lucide-react';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'buckets' | 'keys' | 'domains'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'buckets' | 'keys' | 'domains' | 'settings'>('overview');
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -103,6 +104,16 @@ export default function App() {
           >
             <Globe className="w-4 h-4" /> Custom Domains
           </button>
+          <button
+            onClick={() => setActiveTab('settings')}
+            className={`px-4 py-3 text-sm font-semibold flex items-center gap-2 border-b-2 transition whitespace-nowrap ${
+              activeTab === 'settings'
+                ? 'border-brand-500 text-brand-500 bg-brand-500/5'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Settings className="w-4 h-4" /> Settings
+          </button>
         </div>
 
         {/* Tab Views */}
@@ -111,6 +122,7 @@ export default function App() {
           {activeTab === 'buckets' && <BucketsTab />}
           {activeTab === 'keys' && <AccessKeysTab />}
           {activeTab === 'domains' && <CustomDomainsTab />}
+          {activeTab === 'settings' && <SettingsTab />}
         </div>
       </div>
     </div>

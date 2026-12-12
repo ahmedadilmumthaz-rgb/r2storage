@@ -988,7 +988,52 @@ GOOD_CODE="$(node -e 'const {totpCode}=require(process.argv[1]); process.stdout.
 BODY="$(printf '{"secret":"%s","totp":"%s"}' "$ADMIN_SECRET" "$GOOD_CODE")"
 check "totp: valid code accepted" "200" "$(status_of -X POST -H "Content-Type: application/json" -d "$BODY" "$B4/api/admin/login")"
 check "totp: header auth bypasses 2FA -> 200" "200" "$(status_of -H "X-Admin-Secret: $ADMIN_SECRET" "$B4/api/admin/overview")"
+check "totp: env-managed setup rejected -> 409" "409" "$(status_of -X POST -H "X-Admin-Secret: $ADMIN_SECRET" "$B4/api/admin/2fa/setup")"
+check "totp: env-managed disable rejected -> 409" "409" "$(status_of -X POST -H "X-Admin-Secret: $ADMIN_SECRET" -H "Content-Type: application/json" -d "{\"code\":\"$GOOD_CODE\"}" "$B4/api/admin/2fa/disable")"
 kill "$SERVER4_PID" 2>/dev/null; wait "$SERVER4_PID" 2>/dev/null
+
+# --- Dashboard 2FA setup flow (fifth throwaway boot, DB-persisted TOTP) ------
+echo "== dashboard 2FA setup =="
+PORT5=$((PORT + 4))
+DB5="$TMP/totp-setup.db"
+STORE5="$TMP/store5"
+LOG5="$TMP/server5.log"
+mkdir -p "$STORE5"
+(
+  cd "$BACKEND"
+  DATABASE_URL="file:$DB5" npx prisma db push >/dev/null 2>&1
+)
+(
+  cd "$BACKEND"
+  exec env PORT="$PORT5" HOST=127.0.0.1 DATABASE_URL="file:$DB5" STORAGE_DIR="$STORE5" \
+    ADMIN_SECRET="$ADMIN_SECRET" BASE_DOMAIN=localhost NODE_ENV=production \
+    LOGIN_FAIL_THRESHOLD=10 LOGIN_GLOBAL_THRESHOLD=20 LOGIN_IP_COOLDOWN_SEC=60 \
+    LOGIN_GLOBAL_COOLDOWN_SEC=60 LOGIN_FAILURE_DELAY_MS=1 \
+    node dist/index.js >"$LOG5" 2>&1
+) &
+SERVER5_PID=$!
+B5="http://127.0.0.1:$PORT5"
+for _ in $(seq 1 50); do
+  curl -sf "$B5/health" >/dev/null 2>&1 && break
+  sleep 0.2
+done
+COOKIES5="$TMP/cookies5.txt"
+check "2fa-setup: initial login without totp -> 200" "200" "$(status_of -c "$COOKIES5" -X POST -H "Content-Type: application/json" -d "{\"secret\":\"$ADMIN_SECRET\"}" "$B5/api/admin/login")"
+R="$(curl -s -b "$COOKIES5" "$B5/api/admin/2fa")"
+check "2fa-setup: initially disabled" "false" "$(json_field "$R" enabled)"
+R="$(curl -s -b "$COOKIES5" -X POST "$B5/api/admin/2fa/setup")"
+SETUP_SECRET="$(json_field "$R" secret)"
+[ -n "$SETUP_SECRET" ] || { echo "✗ could not parse 2FA setup secret"; exit 1; }
+check "2fa-setup: enable rejects bad code -> 400" "400" "$(status_of -b "$COOKIES5" -X POST -H "Content-Type: application/json" -d '{"code":"000000"}' "$B5/api/admin/2fa/enable")"
+SETUP_CODE="$(node -e 'const {totpCode}=require(process.argv[1]); process.stdout.write(totpCode(process.argv[2], Math.floor(Date.now()/1000)))' "$BACKEND/dist/auth/totp.js" "$SETUP_SECRET")"
+check "2fa-setup: enable accepts valid code -> 200" "200" "$(status_of -b "$COOKIES5" -X POST -H "Content-Type: application/json" -d "{\"code\":\"$SETUP_CODE\"}" "$B5/api/admin/2fa/enable")"
+check "2fa-setup: login without totp now rejected -> 401" "401" "$(status_of -X POST -H "Content-Type: application/json" -d "{\"secret\":\"$ADMIN_SECRET\"}" "$B5/api/admin/login")"
+BODY="$(printf '{"secret":"%s","totp":"%s"}' "$ADMIN_SECRET" "$SETUP_CODE")"
+check "2fa-setup: login with totp accepted -> 200" "200" "$(status_of -X POST -H "Content-Type: application/json" -d "$BODY" "$B5/api/admin/login")"
+check "2fa-setup: disable rejects bad code -> 400" "400" "$(status_of -b "$COOKIES5" -X POST -H "Content-Type: application/json" -d '{"code":"000000"}' "$B5/api/admin/2fa/disable")"
+check "2fa-setup: disable accepts valid code -> 200" "200" "$(status_of -b "$COOKIES5" -X POST -H "Content-Type: application/json" -d "{\"code\":\"$SETUP_CODE\"}" "$B5/api/admin/2fa/disable")"
+check "2fa-setup: login without totp works again -> 200" "200" "$(status_of -X POST -H "Content-Type: application/json" -d "{\"secret\":\"$ADMIN_SECRET\"}" "$B5/api/admin/login")"
+kill "$SERVER5_PID" 2>/dev/null; wait "$SERVER5_PID" 2>/dev/null
 
 # --- summary ----------------------------------------------------------------------
 echo

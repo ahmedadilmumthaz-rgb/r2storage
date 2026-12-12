@@ -134,12 +134,16 @@ export const CustomDomainsTab: React.FC = () => {
 
       {/* DNS Setup Helper Box */}
       <div className="glass-panel p-5 rounded-2xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-l-4 border-l-purple-500">
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Globe className="w-4 h-4 text-purple-400" /> DNS CNAME Configuration
+            <Globe className="w-4 h-4 text-purple-400" /> Subdomain &amp; DNS Configuration
           </h3>
           <p className="text-xs text-slate-400">
-            To point a domain (e.g. <span className="font-mono text-purple-300">cdn.yourcompany.com</span>) to your VPS, add a DNS CNAME record pointing to your VPS IP or primary server domain.
+            Use a <strong className="text-slate-200">subdomain of your server&apos;s base domain</strong> (e.g.{' '}
+            <span className="font-mono text-purple-300">cdn.yourdomain.com</span>) and point its DNS record to your VPS IP — it is already covered by your nginx wildcard and SSL certificate.
+          </p>
+          <p className="text-xs text-amber-300/90">
+            Note: Do not add a completely different root domain here unless you also add a matching nginx <span className="font-mono">server</span> block and SSL certificate for it on the VPS.
           </p>
         </div>
       </div>
@@ -221,6 +225,9 @@ export const CustomDomainsTab: React.FC = () => {
                   className="w-full bg-dark-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand-500 font-mono"
                   required
                 />
+                <p className="text-xs text-slate-500 mt-1">
+                  Use a subdomain of your base domain. Unrelated domains require manual nginx &amp; SSL setup.
+                </p>
               </div>
 
               <div>

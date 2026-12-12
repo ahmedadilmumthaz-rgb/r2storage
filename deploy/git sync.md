@@ -1,92 +1,95 @@
-Perfect! You're doing the right thing by backing up, but since you want the new repo to use the existing data, you don't need to do anything special - the data stays in place!
+# VPS Update & Git Sync Guide
 
-The key is that your new repo will use the same environment file (/etc/r2storage/env) which points to:
+All persistent data (SQLite database and blobs) lives in `/var/lib/<INSTANCE>` and configuration lives in `/etc/<INSTANCE>/env`, completely separate from the application code in `/opt/<INSTANCE>`. Updating the code never touches your data or secrets.
 
-DATABASE_URL=file:/var/lib/r2storage/storage.db
+Replace `<INSTANCE>` with your instance name (default: `r2storage`).
 
-STORAGE_DIR=/var/lib/r2storage/storage_blobs
+---
 
-So the data automatically stays connected!
+## Option A: Standard in-place update (`git pull`)
 
-Here's the streamlined approach:
-bash
+Use this when `/opt/<INSTANCE>` is already a git clone:
+
+```bash
+# 1. Back up data first
+sudo tar czf /tmp/<INSTANCE>-backup-$(date +%F).tar.gz /var/lib/<INSTANCE>
+
+# 2. Pull latest code
+cd /opt/<INSTANCE>
+sudo -u <INSTANCE> git pull
+
+# 3. Rebuild backend + frontend
+cd /opt/<INSTANCE>/backend
+sudo -u <INSTANCE> npm install --no-fund --no-audit
+sudo -u <INSTANCE> npm run build
+
+cd /opt/<INSTANCE>/frontend
+sudo -u <INSTANCE> npm install --no-fund --no-audit
+sudo -u <INSTANCE> npm run build
+
+# 4. Copy frontend assets into backend/dist/public
+sudo -u <INSTANCE> mkdir -p /opt/<INSTANCE>/backend/dist/public
+sudo -u <INSTANCE> cp -R /opt/<INSTANCE>/frontend/dist/. /opt/<INSTANCE>/backend/dist/public/
+
+# 5. Restart service (ExecStartPre runs `npx prisma db push` automatically)
+sudo systemctl restart <INSTANCE>
+sudo systemctl status <INSTANCE>
+
+# 6. Verify health
+curl -sf http://127.0.0.1:<PORT>/health
+```
+
+---
+
+## Option B: Replacing a non-git `/opt/<INSTANCE>` with a fresh git clone
+
+If `/opt/<INSTANCE>` was originally copied without `.git`, replace only the code directory while keeping `/var/lib/<INSTANCE>` and `/etc/<INSTANCE>/env` intact:
+
+```bash
 # 1. Stop the service
-sudo systemctl stop r2storage
+sudo systemctl stop <INSTANCE>
 
-# 2. Backup (just in case - good practice)
-sudo cp -r /var/lib/r2storage /var/lib/r2storage.backup.$(date +%Y%m%d)
-sudo cp -r /opt/r2storage /opt/r2storage.backup.$(date +%Y%m%d)
+# 2. Back up data and current code
+sudo cp -r /var/lib/<INSTANCE> /var/lib/<INSTANCE>.backup.$(date +%Y%m%d)
+sudo cp -r /opt/<INSTANCE> /opt/<INSTANCE>.backup.$(date +%Y%m%d)
 
-# 3. Get your ADMIN_SECRET (save this)
-ADMIN_SECRET=$(sudo cat /etc/r2storage/env | grep ADMIN_SECRET | cut -d= -f2)
-echo "Your ADMIN_SECRET: $ADMIN_SECRET"
+# 3. Remove old code (NOT /var/lib/<INSTANCE> or /etc/<INSTANCE>/env)
+sudo rm -rf /opt/<INSTANCE>
 
-# 4. Remove old code (NOT the data!)
-sudo rm -rf /opt/r2storage
+# 4. Clone fresh repo and fix ownership
+sudo git clone <your-repo-url> /opt/<INSTANCE>
+sudo chown -R <INSTANCE>:<INSTANCE> /opt/<INSTANCE>
 
-# 5. Clone fresh repo
-cd ~/apps
-rm -rf r2storage  # remove old non-git version
-git clone <your-repo-url> r2storage
-sudo git clone ~/apps/r2storage /opt/r2storage
+# 5. Install and build backend + frontend
+cd /opt/<INSTANCE>/backend
+sudo -u <INSTANCE> npm install --no-fund --no-audit
+sudo -u <INSTANCE> npm run build
 
-# 6. Fix ownership
-sudo chown -R r2storage:r2storage /opt/r2storage
+cd /opt/<INSTANCE>/frontend
+sudo -u <INSTANCE> npm install --no-fund --no-audit
+sudo -u <INSTANCE> npm run build
 
-# 7. Install and build
-cd /opt/r2storage/backend
-sudo -u r2storage npm install --no-fund --no-audit
-sudo -u r2storage npm run build
+# 6. Copy frontend to backend/dist/public
+sudo -u <INSTANCE> mkdir -p /opt/<INSTANCE>/backend/dist/public
+sudo -u <INSTANCE> cp -R /opt/<INSTANCE>/frontend/dist/. /opt/<INSTANCE>/backend/dist/public/
 
-cd /opt/r2storage/frontend
-sudo -u r2storage npm install --no-fund --no-audit
-sudo -u r2storage npm run build
+# 7. Start the service and verify
+sudo systemctl start <INSTANCE>
+sudo systemctl status <INSTANCE>
+curl -sf http://127.0.0.1:<PORT>/health
+```
 
-# 8. Copy frontend to backend public
-sudo -u r2storage mkdir -p /opt/r2storage/backend/dist/public
-sudo -u r2storage cp -R /opt/r2storage/frontend/dist/. /opt/r2storage/backend/dist/public/
+### Verify existing data is connected
 
-# 9. Verify env is still there (it should be!)
-sudo cat /etc/r2storage/env
+```bash
+ls -la /var/lib/<INSTANCE>/storage.db
+ls -la /var/lib/<INSTANCE>/storage_blobs/
+sudo grep -E "DATABASE_URL|STORAGE_DIR" /etc/<INSTANCE>/env
+```
 
-# 10. Start the service
-sudo systemctl start r2storage
-sudo systemctl status r2storage
+Once confirmed working, you can remove the temporary backups:
 
-# 11. Test - should show existing data
-curl http://127.0.0.1:4000/health
-Verify Your Data Is Still There
-bash
-# Check database exists
-ls -la /var/lib/r2storage/storage.db
-
-# Check uploads exist
-ls -la /var/lib/r2storage/storage_blobs/
-
-# Check env still has correct paths
-sudo cat /etc/r2storage/env | grep -E "DATABASE_URL|STORAGE_DIR"
-The Backup is Just Safety
-You won't need to restore from backup because:
-
-You're only replacing /opt/r2storage/ (application code)
-
-/var/lib/r2storage/ (data) stays untouched
-
-/etc/r2storage/env (config) stays untouched
-
-The backups are just in case something goes wrong. If everything works, you can delete them later:
-
-bash
-# After confirming everything works
-sudo rm -rf /opt/r2storage.backup*
-sudo rm -rf /var/lib/r2storage.backup*
-Quick Verification
-After setup, check that your data is still there:
-
-bash
-# Count records in database (if you have sqlite3)
-sqlite3 /var/lib/r2storage/storage.db "SELECT COUNT(*) FROM buckets;" 2>/dev/null || echo "Database exists but no buckets table yet"
-
-# Check file size
-ls -lh /var/lib/r2storage/storage.db
-Everything should work seamlessly! Your new code will use the existing database and uploaded files.
+```bash
+sudo rm -rf /opt/<INSTANCE>.backup.*
+sudo rm -rf /var/lib/<INSTANCE>.backup.*
+```
